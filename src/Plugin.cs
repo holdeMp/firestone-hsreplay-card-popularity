@@ -35,6 +35,8 @@ public sealed class Plugin : BaseUnityPlugin
     internal static string OverlayUnpopularColor { get; private set; } = "#FF5555";
     internal static bool Enabled { get; private set; }
     internal static bool PositionMode { get; private set; }
+    internal static bool SelectionMode { get; private set; }
+    internal static readonly HashSet<string> SelectedCardIds = new(StringComparer.OrdinalIgnoreCase);
     private static bool SettingsOpen;
     private static Rect SettingsRect = new Rect(40f, 40f, 420f, 430f);
     private static readonly ConcurrentQueue<Action> MainThreadActions = new();
@@ -64,6 +66,11 @@ public sealed class Plugin : BaseUnityPlugin
             PositionMode = !PositionMode;
             Log.LogInfo($"Overlay positioning mode: {(PositionMode ? "ON" : "OFF")}");
         }
+        if (Input.GetKeyDown(KeyCode.F11) && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl)))
+        {
+            SelectionMode = !SelectionMode;
+            Log.LogInfo($"Custom card selection mode: {(SelectionMode ? "ON" : "OFF")}");
+        }
         if (!PositionMode) return;
         var step = Input.GetKey(KeyCode.LeftShift) ? 10 : 1;
         if (Input.GetKey(KeyCode.LeftArrow)) OverlayHorizontalOffset -= step;
@@ -82,6 +89,7 @@ public sealed class Plugin : BaseUnityPlugin
     private void OnGUI()
     {
         CollectionCardVisualPatch.DrawOverlay();
+        CollectionCardVisualPatch.DrawSelectionUI();
         var evt = Event.current;
         if (SettingsOpen && evt.type == EventType.KeyDown && evt.keyCode == KeyCode.Escape)
         {
@@ -298,6 +306,28 @@ internal static class CollectionCardVisualPatch
         Plugin.Log.LogInfo($"Overlay value set: {card.CardId} = {value}");
     }
 
+    internal static void DrawSelectionUI()
+    {
+        if (!Plugin.SelectionMode) return;
+        GUI.Box(new Rect(12f, 12f, 260f, 58f), $"Selection mode: {Plugin.SelectedCardIds.Count} selected\nDust: unavailable (prototype)");
+        if (Event.current.type != EventType.MouseDown || Event.current.button != 0) return;
+        var mouse = Event.current.mousePosition;
+        foreach (var pair in OverlayValues.ToArray())
+        {
+            var card = pair.Key;
+            if (card == null || !card.IsShown() || string.IsNullOrEmpty(card.CardId)) continue;
+            var screen = Camera.main == null ? Vector3.zero : Camera.main.WorldToScreenPoint(card.transform.position);
+            if (screen.z <= 0) continue;
+            var rect = new Rect(screen.x - 220f, Screen.height - screen.y - 320f, 440f, 640f);
+            if (!rect.Contains(mouse)) continue;
+            var id = CardIds.Normalize(card.CardId);
+            if (!Plugin.SelectedCardIds.Add(id)) Plugin.SelectedCardIds.Remove(id);
+            Plugin.Log.LogInfo($"Card {(Plugin.SelectedCardIds.Contains(id) ? "selected" : "unselected")}: {id}");
+            Event.current.Use();
+            break;
+        }
+    }
+
     internal static void DrawOverlay()
     {
         if (!Plugin.Enabled) return;
@@ -346,8 +376,10 @@ internal static class CollectionCardVisualPatch
 
     private static void Postfix(CollectionCardVisual __instance)
     {
-        if (!Plugin.Enabled) return;
         if (__instance == null || string.IsNullOrEmpty(__instance.CardId)) return;
+        // Keep card hit targets available even when the popularity overlay is disabled.
+        if (!OverlayValues.ContainsKey(__instance)) OverlayValues[__instance] = string.Empty;
+        if (!Plugin.Enabled) return;
         Plugin.Log.LogInfo($"Overlay card detected: {__instance.CardId}, shown={__instance.IsShown()}, active={__instance.gameObject.activeInHierarchy}, pos={__instance.transform.position}");
         SetOverlay(__instance, "loading...");
         _ = UpdateAsync(__instance);
